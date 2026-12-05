@@ -1,52 +1,41 @@
 #!/bin/bash
 
-if [ -z "$RUNNING_ON_REMOTE" ]; then
-    read -r -p "Enter server IP: " IP
+REMOTE_SCRIPT="./remote-script.sh"
+CHECK_EXECUTION_SCRIPT="./check-execution.sh"
+SSH_EXIT_SCRIPT="./ssh-exit-script.sh"
 
-    if [ -z "$IP" ]; then
-        echo "Server IP is required."
-        exit 1
-    fi
+read -p "Enter server IP or domain name: " IP
+read -p "Enter server root password: " PASSWORD
+read -p "Enter local SSH key name: " SSH_KEY_NAME
 
-    echo "[Local] Copying SSH key to $IP..."
-    ssh-copy-id -i ~/.ssh/vps.pub "root@$IP" || exit 1
-
-    echo "[Local] Sending script to remote server $IP..."
-    cat "$0" | ssh "root@$IP" "RUNNING_ON_REMOTE=true IP='$IP' bash -s"
-    exit $?
-fi
-
-echo "[Remote] Configuring VPS with IP: ${IP:-<not set>}"
-
-cp /etc/ssh/sshd_config /etc/ssh/sshd_config.bak
-
-set_ssh_param() {
-    local param=$1
-    local value=$2
-    sed -i -E "/^[#[:space:]]*${param}[[:space:]]+/d" /etc/ssh/sshd_config
-    echo "${param} ${value}" >> /etc/ssh/sshd_config
+chex() {
+    source "$CHECK_EXECUTION_SCRIPT"
 }
 
-echo "" >> /etc/ssh/sshd_config
+#==============================================BEGIN==============================================#
+(
+echo -e "\nAdding server fingerprint to known_hosts file..." && sleep 2
+ssh-keyscan -H "$IP" >> ~/.ssh/known_hosts
+) && chex
+#===============================================END===============================================#
 
-set_ssh_param "PasswordAuthentication" "no"
-set_ssh_param "ChallengeResponseAuthentication" "no"
-set_ssh_param "KbdInteractiveAuthentication" "no"
-set_ssh_param "PubkeyAuthentication" "yes"
-set_ssh_param "PermitRootLogin" "prohibit-password"
+#==============================================BEGIN==============================================#
+(
+echo -e "\nSending SSH key to remote server..." && sleep 2
+sshpass -p "$PASSWORD" ssh-copy-id -i ~/.ssh/"$SSH_KEY_NAME" root@"$IP"
+) && chex
+#===============================================END===============================================#
 
-tee /etc/sysctl.d/99-disable-ipv6.conf >/dev/null <<'EOF'
-net.ipv6.conf.all.disable_ipv6 = 1
-net.ipv6.conf.default.disable_ipv6 = 1
-EOF
+#==============================================BEGIN==============================================#
+(
+echo -e "\nSending scripts to remote server..." && sleep 2
+sshpass -p "$PASSWORD" scp "$REMOTE_SCRIPT" root@"$IP":~/
+sshpass -p "$PASSWORD" scp "$CHECK_EXECUTION_SCRIPT" root@"$IP":~/
+sshpass -p "$PASSWORD" scp "$SSH_EXIT_SCRIPT" root@"$IP":~/
+) && chex
+#===============================================END===============================================#
 
-sysctl --system
-
-if sshd -t; then
-    echo "[Remote] SSH config is valid. Restarting SSH..."
-    systemctl restart ssh || systemctl restart sshd
-else
-    echo "[Remote] SSH config is INVALID! Rolling back..."
-    cp /etc/ssh/sshd_config.bak /etc/ssh/sshd_config
-    exit 1
-fi
+#==============================================BEGIN==============================================#
+echo -e "\nConnecting to server over SSH..." && sleep 2
+ssh -i ~/.ssh/"$SSH_KEY_NAME" root@"$IP" -t "source $REMOTE_SCRIPT; /bin/bash -l"
+#===============================================END===============================================#
